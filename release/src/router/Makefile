@@ -1798,6 +1798,22 @@ ifeq ($(HND_ROUTER),y)
 all: clean-build kernel_header version fsbuild $(obj-y)
 else ifeq ($(RTCONFIG_ARM),y)
 all: clean-build kernel_header libc version obj_prelibs kernel $(obj-postlibs)
+else ifeq ($(RTCONFIG_BCMARM),y)
+# Parallel package build: only for the models listed below (their package set is what the wave lists were
+# derived from) and only with GNU make >= 4.4 (.WAIT). Anything else, or PKG_SERIAL set, uses the serial build.
+PKG_PARALLEL_MODELS ?= RT-AC68U
+pkg_parallel := $(if $(BUILD_NAME),$(if $(filter $(BUILD_NAME),$(PKG_PARALLEL_MODELS)),$(if $(PKG_SERIAL),,$(if $(findstring 4.4,$(firstword $(sort 4.4 $(MAKE_VERSION)))),y))))
+ifeq ($(pkg_parallel),y)
+# Parallel package build: see the "Parallel package build" block near the end of this file
+PKG_JOBS ?= -j32
+all: clean-build kernel_header libc version obj_prelibs kernel busybox shared nvram_arm
+	# COLD_BUILD=1 (set by build-ac68u.sh for COLD=1) serializes each package's
+	# internal make; a fresh tree builds everything from scratch and several
+	# packages (busybox's applet tables, shared/version.h, ...) race under -j.
+	+$(MAKE) parallel=true $(PKG_JOBS) PARALLEL_BUILD=$(if $(COLD_BUILD),-j1,) pkgs
+else
+all: clean-build kernel_header libc version obj_prelibs kernel $(obj-y)
+endif
 else
 all: clean-build kernel_header libc version obj_prelibs kernel $(obj-y)
 endif
@@ -1845,7 +1861,9 @@ list_obj_postlibs:
 	);
 
 obj_prelibs: list_obj_prelibs
-	+$(MAKE) parallel=true $(MAKE_ARGS) $(obj-prelibs)
+	# prelibs (busybox, shared, ...) generate headers during the build and are
+	# not safe under -j on a fresh tree; they are small, so build them serially
+	+$(MAKE) parallel=true $(MAKE_ARGS) PARALLEL_BUILD=-j1 $(obj-prelibs)
 
 obj_postlibs: list_obj_postlibs
 	+$(MAKE) parallel=true $(MAKE_ARGS) $(obj-postlibs)
@@ -2815,7 +2833,7 @@ busybox-%-install: dummy $(if $(RTCONFIG_PROTECTION_SERVER),protect_srv-stage,)
 	chmod 4755 $(INSTALLDIR)/$(BUSYBOX)/bin/busybox
 
 busybox-clean:
-	$(MAKE) -C $(BUSYBOX_DIR) distclean
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $(BUSYBOX_DIR) distclean
 
 busybox-%-clean:
 	$(MAKE) -C $(BUSYBOX_DIR) distclean
@@ -2829,7 +2847,7 @@ busybox-%-config:
 infosvr: shared $(if $(BCM_502L07P2),ethctl_lib) nvram${BCMEX}$(EX7)
 
 infosvr-install:
-	$(MAKE) -C infosvr INSTALLDIR=$(INSTALLDIR)/infosvr install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C infosvr INSTALLDIR=$(INSTALLDIR)/infosvr install
 
 httpd: shared $(if $(BCM_502L07P2),ethctl_lib) nvram$(BCMEX)$(EX7) rc libdisk $(if $(RTCONFIG_HTTPS),mssl) $(if $(RTCONFIG_BWDPI),bwdpi_source) json-c $(if $(RTCONFIG_CFGSYNC), $(CFGSYNC_PKG)) libpasswd
 	@$(SEP)
@@ -2841,10 +2859,10 @@ endif
 endif
 	@-rm -f httpd/prebuild/*.o || true
 	@-cp -f httpd/prebuild/$(BUILD_NAME)/* httpd/prebuild/
-	$(MAKE) -C httpd
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C httpd
 
 httpd-install:
-	$(MAKE) -C httpd INSTALLDIR=$(INSTALLDIR)/httpd install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C httpd INSTALLDIR=$(INSTALLDIR)/httpd install
 
 httpd_uam: shared $(if $(BCM_502L07P2),ethctl_lib) nvram$(BCMEX)$(EX7) libdisk $(if $(RTCONFIG_HTTPS),mssl) $(if $(RTCONFIG_FBWIFI),fb_wifi)
 	@$(SEP)
@@ -2854,7 +2872,7 @@ httpd_uam-install:
 	$(MAKE) -C httpd_uam INSTALLDIR=$(INSTALLDIR)/httpd_uam install
 
 conntrack: libnfnetlink-1.0.1 libmnl-1.0.4 libnetfilter_conntrack-1.0.7 libnetfilter_cttimeout-1.0.0 conntrack/Makefile
-	$(MAKE) -C conntrack
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C conntrack
 
 conntrack/Makefile:
 	(cd conntrack && autoreconf -i -f)
@@ -2883,11 +2901,11 @@ conntrack-install:
 	$(STRIP) $(INSTALLDIR)/conntrack/usr/sbin/conntrack
 
 conntrack-clean:
-	[ ! -f conntrack/Makefile ] || $(MAKE) -C conntrack distclean
+	[ ! -f conntrack/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C conntrack distclean
 	@rm -f conntrack/Makefile
 
 libnfnetlink-1.0.1: libnfnetlink-1.0.1/Makefile
-	$(MAKE) -C libnfnetlink-1.0.1
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C libnfnetlink-1.0.1
 
 libnfnetlink-1.0.1/Makefile:
 	$(MAKE) libnfnetlink-1.0.1-configure
@@ -2905,11 +2923,11 @@ libnfnetlink-1.0.1-install:
 	$(STRIP) $(INSTALLDIR)/libnfnetlink-1.0.1/usr/lib/libnfnetlink.so.0
 
 libnfnetlink-1.0.1-clean:
-	[ ! -f libnfnetlink-1.0.1/Makefile ] || $(MAKE) -C libnfnetlink-1.0.1 distclean
+	[ ! -f libnfnetlink-1.0.1/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libnfnetlink-1.0.1 distclean
 	@rm -f libnfnetlink-1.0.1/Makefile
 
 libmnl-1.0.4: libmnl-1.0.4/Makefile
-	$(MAKE) -C $@ && $(MAKE) $@-stage
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ && $(MAKE) $@-stage
 
 libmnl-1.0.4/Makefile:
 	(cd libmnl-1.0.4 && autoreconf -i -f)
@@ -2929,11 +2947,11 @@ libmnl-1.0.4-install:
 	$(STRIP) $(INSTALLDIR)/libmnl-1.0.4/usr/lib/libmnl.so.0
 
 libmnl-1.0.4-clean:
-	[ ! -f libmnl-1.0.4/Makefile ] || $(MAKE) -C libmnl-1.0.4 distclean
+	[ ! -f libmnl-1.0.4/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libmnl-1.0.4 distclean
 	@rm -f libmnl-1.0.4/Makefile
 
 libnetfilter_conntrack-1.0.7: libnfnetlink-1.0.1 libmnl-1.0.4 libnetfilter_conntrack-1.0.7/Makefile
-	$(MAKE) -C libnetfilter_conntrack-1.0.7
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C libnetfilter_conntrack-1.0.7
 
 libnetfilter_conntrack-1.0.7/Makefile:
 	(cd libnetfilter_conntrack-1.0.7 && autoreconf -i -f)
@@ -2957,11 +2975,11 @@ libnetfilter_conntrack-1.0.7-install:
 	$(STRIP) $(INSTALLDIR)/libnetfilter_conntrack-1.0.7/usr/lib/libnetfilter_conntrack.so.3
 
 libnetfilter_conntrack-1.0.7-clean:
-	[ ! -f libnetfilter_conntrack-1.0.7/Makefile ] || $(MAKE) -C libnetfilter_conntrack-1.0.7 distclean
+	[ ! -f libnetfilter_conntrack-1.0.7/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libnetfilter_conntrack-1.0.7 distclean
 	@rm -f libnetfilter_conntrack-1.0.7/Makefile
 
-libnetfilter_cttimeout-1.0.0: libnetfilter_cttimeout-1.0.0/Makefile
-	$(MAKE) -C libnetfilter_cttimeout-1.0.0
+libnetfilter_cttimeout-1.0.0: libmnl-1.0.4 libnetfilter_cttimeout-1.0.0/Makefile
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C libnetfilter_cttimeout-1.0.0
 
 libnetfilter_cttimeout-1.0.0/Makefile:
 	(cd libnetfilter_cttimeout-1.0.0 && autoreconf -i -f)
@@ -2983,7 +3001,7 @@ libnetfilter_cttimeout-1.0.0-install:
 	$(STRIP) $(INSTALLDIR)/libnetfilter_cttimeout-1.0.0/usr/lib/libnetfilter_cttimeout.so.1
 
 libnetfilter_cttimeout-1.0.0-clean:
-	[ ! -f libnetfilter_cttimeout-1.0.0/Makefile ] || $(MAKE) -C libnetfilter_cttimeout-1.0.0 distclean
+	[ ! -f libnetfilter_cttimeout-1.0.0/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libnetfilter_cttimeout-1.0.0 distclean
 	@rm -f libnetfilter_cttimeout-1.0.0/Makefile
 
 ipset-7.6/configure:
@@ -2999,7 +3017,7 @@ ipset-7.6/Makefile: ipset-7.6/configure
 		--with-kmod=no --with-kbuild=$(LINUXDIR)
 
 ipset-7.6: libmnl-1.0.4 ipset-7.6/Makefile
-	$(MAKE) -C $@ && $(MAKE) $@-stage
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ && $(MAKE) $@-stage
 
 ipset-7.6-install:
 	install -D ipset-7.6/src/ipset $(INSTALLDIR)/ipset-7.6/usr/sbin/ipset
@@ -3011,14 +3029,14 @@ ipset-7.6-install:
 	$(STRIP) $(INSTALLDIR)/ipset-7.6/usr/lib/*.so*
 
 ipset-7.6-clean:
-	[ ! -f ipset-7.6/Makefile ] || $(MAKE) -C ipset-7.6 distclean
+	[ ! -f ipset-7.6/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C ipset-7.6 distclean
 	@rm -f ipset-7.6/Makefile
 
 www-install:
 ifeq ($(HND_ROUTER),y)
 	-mkdir $(SRCBASE)/image
 endif
-	@$(MAKE) -C www install INSTALLDIR=$(INSTALLDIR)/www TOMATO_EXPERIMENTAL=$(TOMATO_EXPERIMENTAL)
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C www install INSTALLDIR=$(INSTALLDIR)/www TOMATO_EXPERIMENTAL=$(TOMATO_EXPERIMENTAL)
 
 ifeq ($(HND_ROUTER),y)
 fsbuild:
@@ -3096,7 +3114,7 @@ endif
 endif
 
 openssl-stage:
-	@$(MAKE) $(OPENSSL)-stage
+	@$(MAKE) -j1 $(OPENSSL)-stage
 
 ifeq ($(BRCM_CHIP),4908)
 export PRIORITY_CHACHA =
@@ -3123,7 +3141,7 @@ openssl-1.1: openssl-1.1/Makefile
 	$(MAKE) -C openssl-1.1 $(PARALLEL_BUILD) && $(MAKE) $@-stage
 
 openssl-1.1-clean:
-	[ ! -f openssl-1.1/Makefile ] || $(MAKE) -C openssl-1.1 clean
+	[ ! -f openssl-1.1/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C openssl-1.1 clean
 	@rm -f openssl-1.1/Makefile
 
 openssl-1.1-install:
@@ -3146,7 +3164,7 @@ endif
 
 openssl-1.1-stage:
 ifeq ($(RTCONFIG_OPENSSL11),y)
-	$(MAKE) -C openssl-1.1 install_sw DESTDIR=$(STAGEDIR)
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C openssl-1.1 install_sw DESTDIR=$(STAGEDIR)
 else
 	@true
 endif
@@ -3198,7 +3216,7 @@ mbedtls:
 	$(MAKE) -C $@ SHARED=1 no_test && $(MAKE) $@-stage
 
 mbedtls-stage:
-	$(MAKE) -C mbedtls SHARED=1 install DESTDIR=$(STAGEDIR)/usr
+	$(MAKE) -j1 -C mbedtls SHARED=1 install DESTDIR=$(STAGEDIR)/usr
 
 mbedtls-install:
 	install -d $(INSTALLDIR)/mbedtls/usr/lib/
@@ -3247,12 +3265,12 @@ wolfssl-install:
 mssl: openssl
 
 mssl-install:
-	$(MAKE) -C mssl INSTALLDIR=$(INSTALLDIR)/mssl install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C mssl INSTALLDIR=$(INSTALLDIR)/mssl install
 
 wb: json-c openssl libxml2 curl
 
 wb-install:
-	$(MAKE) -C wb INSTALLDIR=$(INSTALLDIR)/wb install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C wb INSTALLDIR=$(INSTALLDIR)/wb install
 
 rc: shared $(if $(BCM_502L07P2),ethctl_lib) nvram$(BCMEX)$(EX7) libdisk $(if $(RTCONFIG_FBWIFI),fb_wifi) $(if $(RTCONFIG_QTN),libqcsapi_client) $(if $(CONFIG_LIBBCM),libbcm) $(if $(RTCONFIG_BWDPI),bwdpi_source) $(if $(RTCONFIG_USB_SMS_MODEM),smspdu) $(if $(RTCONFIG_HND_ROUTER),bcm_flashutil bcm_util bcm_boardctl) $(if $(RTCONFIG_OPENVPN),libvpn) $(if $(RTCONFIG_LANTIQ),libfapi-0.1) $(if $(RTCONFIG_CFGSYNC), $(CFGSYNC_PKG) $(if $(RTCONFIG_AMAS), amas-utils) $(if $(RTCONFIG_LANTIQ),hostapd-2.6)) json-c $(if $(or $(RTCONFIG_FRS_LIVE_UPDATE),$(RTCONFIG_FRS_FEEDBACK),$(RTCONFIG_URLFW),$(RTCONFIG_SOFTWIRE46)), curl) $(if $(and $(RTCONFIG_HND_ROUTER_AX_675X),$(RTCONFIG_BRCM_HOSTAPD)),sys_util gen_util) $(if $(and$(RTCONFIG_HND_ROUTER_AX_6756),$(RTCONFIG_BRCM_HOSTAPD)),sys_util gen_util) $(if $(and $(RTCONFIG_HND_ROUTER_AX_6710),$(RTCONFIG_BRCM_HOSTAPD)),sys_utilgen_util) $(if $(and $(RTCONFIG_BCM_502L07P2),$(RTCONFIG_BRCM_HOSTAPD)),sys_util gen_util) $(if $(RTCONFIG_BRCM_HOSTAPD),wpa_supplicant-2.7)
 	@$(SEP)
@@ -3262,12 +3280,12 @@ rc: shared $(if $(BCM_502L07P2),ethctl_lib) nvram$(BCMEX)$(EX7) libdisk $(if $(R
 	@$(MAKE) -C rc $(PARALLEL_BUILD)
 
 rc-install:
-	$(MAKE) -C rc INSTALLDIR=$(INSTALLDIR)/rc install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C rc INSTALLDIR=$(INSTALLDIR)/rc install
 
 networkmap: shared json-c libasc libletsencrypt $(if $(BCM_502L07P2),ethctl_lib) $(if $(RTCONFIG_BWDPI),bwdpi_source) 
 
 networkmap-install:
-	$(MAKE) -C networkmap INSTALLDIR=$(INSTALLDIR)/networkmap install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C networkmap INSTALLDIR=$(INSTALLDIR)/networkmap install
 
 aura_rgb_nt:
 	@$(SEP)
@@ -3288,10 +3306,10 @@ bridge/stamp-h1:
 
 bridge: bridge/stamp-h1
 	@$(SEP)
-	@$(MAKE) -C bridge
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C bridge
 
 bridge-clean:
-	-@$(MAKE) -C bridge clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C bridge clean
 	@rm -f bridge/stamp-h1
 
 bridge-install:
@@ -3440,7 +3458,7 @@ endif
 
 dnsmasq:  $(if $(RTCONFIG_DNSSEC_OPENSSL),openssl,) $(if $(RTCONFIG_DNSSEC_NETTLE),nettle,)
 	@$(SEP)
-	$(MAKE) -C dnsmasq \
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C dnsmasq \
 	COPTS="-DHAVE_BROKEN_RTC -DHAVE_LEASEFILE_EXPIRE \
 		-DNO_ID -DNO_AUTH -DNO_INOTIFY -DNO_DUMPFILE -DNO_GMP \
 		$(if $(RTCONFIG_IPV6),-DUSE_IPV6,-DNO_IPV6) \
@@ -3470,13 +3488,13 @@ libyaml-configure: libyaml/configure
 		LDFLAGS="$(EXTRALDFLAGS)"
 
 libyaml: libyaml/Makefile
-	$(MAKE) -C $@ && $(MAKE) $@-stage
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ && $(MAKE) $@-stage
 
 libyaml-install:
 	@true
 
 libyaml-clean:
-	[ ! -f libyaml/Makefile ] || $(MAKE) -C libyaml distclean
+	[ ! -f libyaml/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libyaml distclean
 	@rm -f libyaml/Makefile
 
 getdns/build/Makefile:
@@ -3508,7 +3526,7 @@ getdns/build/Makefile:
 		..
 
 getdns: openssl libyaml getdns/build/Makefile
-	$(MAKE) -C getdns/build
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C getdns/build
 
 getdns-install:
 	install -d $(INSTALLDIR)/getdns/usr/sbin
@@ -3700,7 +3718,7 @@ endif
 
 iptables-1.4.x: iptables-1.4.x/Makefile libnfnetlink-1.0.1
 	@$(SEP)
-	$(MAKE) -C $@ KERNEL_DIR=$(LINUX_INC_DIR) COPT_FLAGS="-Os $(EXTRACFLAGS) -U CONFIG_NVRAM_SIZE"
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ KERNEL_DIR=$(LINUX_INC_DIR) COPT_FLAGS="-Os $(EXTRACFLAGS) -U CONFIG_NVRAM_SIZE"
 #		CFLAGS="-Wall -Os -D_GNU_SOURCE $(EXTRACFLAGS) -I$(TOP)/libnfnetlink/include" \
 #		LDFLAGS="-L$(TOP)/libnfnetlink/src/.libs -lnfnetlink"
 
@@ -3740,7 +3758,7 @@ endif
 	$(STRIP) $(INSTALLDIR)/iptables-1.4.x/usr/lib/xtables/*.so*
 
 iptables-1.4.x-clean:
-	[ ! -f iptables-1.4.x/Makefile ] || $(MAKE) -C iptables-1.4.x KERNEL_DIR=$(LINUX_INC_DIR) distclean
+	[ ! -f iptables-1.4.x/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C iptables-1.4.x KERNEL_DIR=$(LINUX_INC_DIR) distclean
 	@rm -f iptables-1.4.x/Makefile
 
 miniupnpd/config.h: shared/version.h
@@ -3761,7 +3779,7 @@ miniupnpd: $(IPTABLES) e2fsprogs miniupnpd/config.h
 		LDLIBS="-Wl,--as-needed $(if $(or $(RTCONFIG_AURASYNC), $(RTCONFIG_GEFORCENOW)),-L$(TOP)/shared -lshared -L$(TOP_PLATFORM)/nvram$(BCMEX)$(EX7) -lnvram $(if $(BCM_502L07P2),-L$(TOP_PLATFORM)/ethctl_lib -lethctl)) -luuid -lrt $(IPTC_LIBS) $(if $(RTCONFIG_HND_ROUTER),-L$(TOP_PLATFORM)/wlcsm$(EXHND) -lwlcsm)"
 
 miniupnpd-clean:
-	-@$(MAKE) -C miniupnpd -f Makefile clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C miniupnpd -f Makefile clean
 	-@rm miniupnpd/config.h
 
 miniupnpd_1.4: $(IPTABLES) shared/version.h
@@ -3799,10 +3817,10 @@ shared: $(if $(RTCONFIG_QTN),libqcsapi_client) $(if $(RTCONFIG_HTTPS),openssl) $
 ifeq ($(RTCONFIG_RALINK)$(RTCONFIG_QCA)$(RTCONFIG_ALPINE)$(RTCONFIG_LANTIQ),y)
 	make -C wireless_tools wireless.h
 endif
-	$(MAKE) -C shared
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C shared
 
 shared-install:
-	$(MAKE) -C shared INSTALLDIR=$(INSTALLDIR)/shared install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C shared INSTALLDIR=$(INSTALLDIR)/shared install
 
 ifeq ($(RTCONFIG_FTP_SSL),y)
 ftp_dep=openssl
@@ -3830,7 +3848,7 @@ ifeq ($(RTCONFIG_FTP_SSL),y)
 else
 	-cp vsftpd-3.x/builddefs-nossl.h vsftpd-3.x/builddefs.h
 endif
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 vsftpd-3.x-install:
 	install -D vsftpd-3.x/vsftpd $(INSTALLDIR)/vsftpd-3.x/usr/sbin/vsftpd
@@ -3916,7 +3934,7 @@ libusb10/Makefile:
 		ac_cv_lib_rt_clock_gettime=no
 
 libusb10: libusb10/Makefile
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 libusb10-install: libusb10
 	install -D libusb10/libusb/.libs/libusb-1.0.so.0.2.0 $(INSTALLDIR)/libusb10/usr/lib/libusb-1.0.so.0
@@ -3926,7 +3944,7 @@ libusb10-install: libusb10
 		ln -sf libusb-1.0.so.0 libusb-1.0.so
 
 libusb10-clean:
-	[ ! -f libusb10/Makefile ] || $(MAKE) -C libusb10 distclean
+	[ ! -f libusb10/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libusb10 distclean
 	@rm -f libusb10/Makefile
 
 libusb/Makefile:
@@ -3939,7 +3957,7 @@ libusb/Makefile:
 		-Wl,-R/lib:/usr/lib:/opt/usr/lib:/usr/local/share"
 
 libusb: libusb10 libusb/Makefile
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 libusb-install: libusb
 	install -D libusb/libusb/.libs/libusb-0.1.so.4.4.4 $(INSTALLDIR)/libusb/usr/lib/libusb-0.1.so.4
@@ -3949,7 +3967,7 @@ libusb-install: libusb
 		ln -sf libusb-0.1.so.4 libusb.so
 
 libusb-clean:
-	[ ! -f libusb/Makefile ] || $(MAKE) -C libusb distclean
+	[ ! -f libusb/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libusb distclean
 	@rm -f libusb/Makefile
 
 usb-modeswitch-1.2.3: libusb
@@ -3964,7 +3982,7 @@ usb-modeswitch-1.2.3-install: usb-modeswitch-1.2.3
 	@sed 's/#.*//g;s/[ \t]\+/ /g;s/^[ \t]*//;s/[ \t]*$$//;/^$$/d' < $(TOP)/usb-modeswitch-1.2.3/usb_modeswitch.conf > $(TARGETDIR)/rom/etc/usb_modeswitch.conf
 
 usb-modeswitch: libusb10
-	$(MAKE) -C $@ CC=$(CC) CFLAGS="-Os $(EXTRACFLAGS) -I$(TOP)/libusb10/libusb" LIBS="\
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ CC=$(CC) CFLAGS="-Os $(EXTRACFLAGS) -I$(TOP)/libusb10/libusb" LIBS="\
 		-Wl,-R/lib:/usr/lib:/opt/usr/lib:/usr/local/share -lpthread -ldl \
 		-L$(TOP)/libusb10/libusb/.libs -lusb-1.0"
 
@@ -3981,14 +3999,14 @@ usbmode/stamp-h1:
 	touch $@
 
 usbmode: json-c libubox usbmode/stamp-h1
-	$(MAKE) -C $@ EXTRACFLAGS="$(EXTRACFLAGS) -I$(TOP)/libubox"
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ EXTRACFLAGS="$(EXTRACFLAGS) -I$(TOP)/libubox"
 
 usbmode-install: usbmode
 	install -D $</$< $(INSTALLDIR)/$</usr/sbin/$<
 	$(STRIP) $(INSTALLDIR)/$</usr/sbin/$<
 
 usbmode-clean:
-	[ ! -f usbmode/Makefile ] || $(MAKE) -C usbmode clean
+	[ ! -f usbmode/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C usbmode clean
 	cd usbmode && rm -rf CMakeCache.txt CMakeFiles cmake_install.cmake crosscompiled.cmake Makefile stamp-h1
 
 libusb-0.1.12/stamp-h1:
@@ -4013,7 +4031,10 @@ libusb-0.1.12-clean:
 	@rm -f libusb-0.1.12/stamp-h1
 
 libubox: json-c
-	$(MAKE) -C $@ EXTRACFLAGS="$(EXTRACFLAGS)" JSONC=$(TOP)/json-c
+	# internal targets (libblobmsg_json.so) link -lubox racing the still-being-
+	# written libubox.so under the shared jobserver (observed at -j32:
+	# "libubox.so: file not recognized: File truncated"); -j1 serializes them
+	$(MAKE) -j1 -C $@ EXTRACFLAGS="$(EXTRACFLAGS)" JSONC=$(TOP)/json-c
 
 libubox-install: libubox
 	install -D $</libubox.so $(INSTALLDIR)/$</usr/lib/libubox.so
@@ -4021,7 +4042,7 @@ libubox-install: libubox
 	$(STRIP) $(INSTALLDIR)/$</usr/lib/*
 
 uqmi: json-c libubox
-	$(MAKE) -C $@ EXTRACFLAGS="$(EXTRACFLAGS)" LIBUBOX=$(TOP)/libubox JSONC=$(TOP)/json-c
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ EXTRACFLAGS="$(EXTRACFLAGS)" LIBUBOX=$(TOP)/libubox JSONC=$(TOP)/json-c
 
 uqmi-install: uqmi
 	install -D $</$< $(INSTALLDIR)/$</usr/sbin/$<
@@ -4034,7 +4055,7 @@ libdaemon/stamp-h1:
 	touch $@
 
 libdaemon: libdaemon/stamp-h1
-	$(MAKE) -C $@ && $(MAKE) $@-stage
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ && $(MAKE) $@-stage
 
 libdaemon-install: libdaemon
 	install -D libdaemon/libdaemon/.libs/libdaemon.so.0.5.0 $(INSTALLDIR)/libdaemon/usr/lib/libdaemon.so.0.5.0
@@ -4044,7 +4065,7 @@ libdaemon-install: libdaemon
 		ln -sf libdaemon.so.0.5.0 libdaemon.so.0
 
 libdaemon-clean:
-	-@$(MAKE) -C libdaemon distclean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libdaemon distclean
 	@rm -f libdaemon/stamp-h1
 
 mtd-utils: e2fsprogs lzo$(LZO_VER) zlib
@@ -4094,7 +4115,7 @@ util-linux-configure:
 	)
 
 util-linux-stage:
-	$(MAKE) -C util-linux/libuuid/src DESTDIR=$(STAGEDIR) \
+	$(MAKE) -j1 -C util-linux/libuuid/src DESTDIR=$(STAGEDIR) \
 		install-usrlib_execLTLIBRARIES install-uuidincHEADERS
 
 util-linux-install: util-linux
@@ -4109,14 +4130,14 @@ odhcp6c: odhcp6c/Makefile
 	@EXT_CFLAGS="-Os -Wall $(EXTRACFLAGS) -ffunction-sections -fdata-sections -fPIC" \
 	EXT_LDFLAGS="-ffunction-sections -fdata-sections -Wl,--gc-sections" \
 	PREFIX="/usr" \
-	$(MAKE) -C odhcp6c
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C odhcp6c
 
 odhcp6c-install: odhcp6c
 	install -D odhcp6c/src/odhcp6c $(INSTALLDIR)/odhcp6c/usr/sbin/odhcp6c
 	$(STRIP) $(INSTALLDIR)/odhcp6c/usr/sbin/odhcp6c
 
 odhcp6c-clean:
-	-@$(MAKE) -C odhcp6c clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C odhcp6c clean
 
 ndisc6/stamp-h1:
 	cd ndisc6 && autoreconf -i -f && CFLAGS="-Os -ffunction-sections -fdata-sections" \
@@ -4126,11 +4147,11 @@ ndisc6/stamp-h1:
 	@touch $@
 
 ndisc6: ndisc6/stamp-h1
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 ndisc6-clean:
-	-@[ ! -f ndisc6/Makefile ] || $(MAKE) -C ndisc6 clean
-	-@[ ! -f ndisc6/Makefile ] || $(MAKE) -C ndisc6 distclean
+	-@[ ! -f ndisc6/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C ndisc6 clean
+	-@[ ! -f ndisc6/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C ndisc6 distclean
 	-@[ -f ndisc6/stamp-h1 ] || rm -f ndisc6/stamp-h1
 
 ndisc6-install: ndisc6
@@ -4148,14 +4169,14 @@ endif
 	@EXT_CFLAGS="-Os -Wall $(EXTRACFLAGS) -ffunction-sections -fdata-sections -fPIC" \
 	EXT_LDFLAGS="-ffunction-sections -fdata-sections -Wl,--gc-sections" \
 	PREFIX="/usr" \
-	$(MAKE) -C 6relayd
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C 6relayd
 
 6relayd-install: 6relayd
 	install -D 6relayd/src/6relayd $(INSTALLDIR)/6relayd/usr/sbin/6relayd
 	$(STRIP) $(INSTALLDIR)/6relayd/usr/sbin/6relayd
 
 6relayd-clean:
-	-@$(MAKE) -C 6relayd clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C 6relayd clean
 
 e2fsprogs: e2fsprogs/Makefile
 	$(MAKE) -C e2fsprogs $(PARALLEL_BUILD) && $(MAKE) $@-stage
@@ -4195,7 +4216,11 @@ else
 endif
 
 e2fsprogs-stage:
-	$(MAKE) -C e2fsprogs/lib/uuid DESTDIR=$(STAGEDIR) LDCONFIG=true install
+	# the cold configure can set MKDIR_P to a path relative to the e2fsprogs
+	# root ('config/install-sh -d'), which breaks when make -C runs in lib/uuid;
+	# override it on the command line (only directory creation is affected)
+	$(MAKE) -j1 -C e2fsprogs/lib/uuid DESTDIR=$(STAGEDIR) LDCONFIG=true \
+		MKDIR_P='/bin/mkdir -p' install
 
 e2fsprogs-install:
 # libs
@@ -4244,7 +4269,7 @@ endif
 endif
 
 e2fsprogs-clean:
-	[ ! -f e2fsprogs/Makefile ] || $(MAKE) -C e2fsprogs clean
+	[ ! -f e2fsprogs/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C e2fsprogs clean
 	@rm -f e2fsprogs/Makefile
 
 ecmh/stamp-h1:
@@ -4310,7 +4335,7 @@ vlan-install:
 	$(STRIP) $(INSTALLDIR)/vlan/usr/sbin/vconfig
 
 accel-pptpd: kernel_header pppd accel-pptpd/pptpd-1.3.3/Makefile
-	@$(MAKE) -C accel-pptpd server
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C accel-pptpd server
 
 accel-pptpd/pptpd-1.3.3/Makefile:
 	( cd accel-pptpd/pptpd-1.3.3 && CFLAGS="$(CFLAGS) -g -O2 $(EXTRACFLAGS) -idirafter $(KDIR)/include" \
@@ -4319,11 +4344,11 @@ accel-pptpd/pptpd-1.3.3/Makefile:
 	)
 
 accel-pptpd-clean:
-	[ ! -f accel-pptpd/pptpd-1.3.3/Makefile ] || $(MAKE) -C accel-pptpd distclean
+	[ ! -f accel-pptpd/pptpd-1.3.3/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C accel-pptpd distclean
 	@rm -f accel-pptpd/pptpd-1.3.3/Makefile
 
 accel-pptpd-install: accel-pptpd
-	$(MAKE) -C accel-pptpd server_install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C accel-pptpd server_install
 
 pptpd/stamp-h1:
 	cd $(TOP)/pptpd && $(CONFIGURE) --prefix=/usr --enable-bcrelay CC=$(CC) STRIP=$(STRIP) AR=$(AR) LD=$(LD) NM=$(NM) RANLIB=$(RANLIB)
@@ -4361,10 +4386,10 @@ else
 endif
 
 rp-pppoe: $(if $(HND_ROUTER_AX_6756),openssl) pppd rp-pppoe/src/stamp-h1
-	@$(MAKE) -C rp-pppoe/src pppoe-relay rp-pppoe.so
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C rp-pppoe/src pppoe-relay rp-pppoe.so
 
 rp-pppoe-clean:
-	-@$(MAKE) -C rp-pppoe/src clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C rp-pppoe/src clean
 	@rm -f rp-pppoe/src/stamp-h1
 
 rp-pppoe-install: rp-pppoe
@@ -4379,10 +4404,10 @@ rp-l2tp/stamp-h1: kernel_header
 	touch $@
 
 rp-l2tp: pppd rp-l2tp/stamp-h1
-	$(MAKE) -C rp-l2tp
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C rp-l2tp
 
 rp-l2tp-clean:
-	-@$(MAKE) -C rp-l2tp distclean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C rp-l2tp distclean
 	@rm -f rp-l2tp/stamp-h1
 
 rp-l2tp-install:
@@ -4416,10 +4441,10 @@ accel-pptp/stamp-h1: kernel_header $(if $(RTCONFIG_REALTEK), accel-pptp/linux/ve
 	touch $@
 
 accel-pptp: pppd accel-pptp/stamp-h1
-	@$(MAKE) -C accel-pptp
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C accel-pptp
 
 accel-pptp-clean:
-	-@$(MAKE) -C accel-pptp clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C accel-pptp clean
 	@rm -f accel-pptp/stamp-h1
 
 accel-pptp-install: accel-pptp
@@ -4432,13 +4457,13 @@ pppd/stamp-h1: kernel_header
 
 pppd: $(if $(HND_ROUTER_AX_6756),openssl) pppd/stamp-h1
 	@$(SEP)
-	@$(MAKE) -C pppd MFLAGS='$(if $(RTCONFIG_IPV6),HAVE_INET6=y,) \
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C pppd MFLAGS='$(if $(RTCONFIG_IPV6),HAVE_INET6=y,) \
 	EXTRACFLAGS="$(EXTRACFLAGS) -idirafter $(KDIR)/include \
 		$(if $(RTCONFIG_DSL_BCM),-DRTCONFIG_DSL_BCM,) \
 	"'
 
 pppd-clean:
-	-@$(MAKE) -C pppd clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C pppd clean
 	@rm -f pppd/stamp-h1
 
 pppd-install: pppd
@@ -4469,13 +4494,13 @@ libconfuse/Makefile:
 		LDFLAGS="-Wl,--gc-sections $(LDFLAGS)"
 
 libconfuse: libconfuse/Makefile
-	$(MAKE) -C $@ && $(MAKE) $@-stage
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ && $(MAKE) $@-stage
 
 libconfuse-install:
 	@true
 
 libconfuse-clean:
-	[ ! -f libconfuse/Makefile ] || $(MAKE) -C libconfuse distclean
+	[ ! -f libconfuse/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libconfuse distclean
 	@rm -f libconfuse/Makefile
 
 inadyn/configure:
@@ -4495,14 +4520,14 @@ inadyn/Makefile: inadyn/configure
 		LIBS="-lnvram -lshared $(if $(BCM_502L07P2),-lethctl) $(if $(RTCONFIG_QTN),-L$(TOP)/libqcsapi_client -lqcsapi_client) -ldl"
 
 inadyn: shared $(if $(BCM_502L07P2),ethctl_lib) nvram$(BCMEX)$(EX7) libconfuse inadyn/Makefile
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 inadyn-install:
 	install -D inadyn/src/inadyn $(INSTALLDIR)/inadyn/usr/sbin/inadyn
 	$(STRIP) $(INSTALLDIR)/inadyn/usr/sbin/inadyn
 
 inadyn-clean:
-	[ ! -f inadyn/Makefile ] || $(MAKE) -C inadyn distclean
+	[ ! -f inadyn/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C inadyn distclean
 	@rm -f inadyn/Makefile
 
 quagga/stamp-h1:
@@ -4521,7 +4546,7 @@ quagga: quagga/stamp-h1
 	@$(MAKE) -C quagga CC=$(CC) AR=$(AR) RANLIB=$(RANLIB) LD=$(LD) $(PARALLEL_BUILD)
 
 quagga-clean:
-	-@$(MAKE) -C quagga clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C quagga clean
 	@rm -f quagga/stamp-h1
 
 quagga-install:
@@ -4587,7 +4612,7 @@ bpalogin-install:
 	$(STRIP) $(INSTALLDIR)/bpalogin/usr/sbin/bpalogin
 
 wpa_supplicant:
-	$(MAKE) -C $@/wpa_supplicant EXTRACFLAGS="-Os $(EXTRACFLAGS)"
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@/wpa_supplicant EXTRACFLAGS="-Os $(EXTRACFLAGS)"
 
 wpa_supplicant-install: wpa_supplicant
 	install -D wpa_supplicant/wpa_supplicant/wpa_supplicant $(INSTALLDIR)/wpa_supplicant/usr/sbin/wpa_supplicant
@@ -4595,7 +4620,7 @@ wpa_supplicant-install: wpa_supplicant
 	$(STRIP) $(INSTALLDIR)/wpa_supplicant/usr/sbin/*
 
 wpa_supplicant-clean:
-	-@$(MAKE) -C wpa_supplicant/wpa_supplicant clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C wpa_supplicant/wpa_supplicant clean
 
 tr069: shared $(if $(BCM_502L07P2),ethctl_lib) nvramnvram$(BCMEX)$(EX7) $(if $(RTCONFIG_HND_ROUTER), wlcsm)
 ifeq ($(wildcard tr069/prebuild/*),)
@@ -4637,7 +4662,7 @@ nt_center/stamp-h1:
 	touch $@
 
 nt_center: nt_center/stamp-h1 wb curl libxml2 $(if $(RTCONFIG_DMALLOC),dmalloc)
-	$(MAKE) -C nt_center
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C nt_center
 
 
 nt_center-install: nt_center
@@ -4659,20 +4684,20 @@ nt_center-install: nt_center
 	#$(STRIP) $(INSTALLDIR)/nt_center/usr/sbin/nt_db_test
 
 nt_center-clean:
-	-$(MAKE) -C nt_center clean
+	-$(MAKE) $(if $(COLD_BUILD),-j1,) -C nt_center clean
 	@rm -f nt_center/stamp-h1
 
 protect_srv/stamp-h1:
 	touch $@
 
 protect_srv-stage:
-	$(MAKE) -C protect_srv/lib
+	$(MAKE) -j1 -C protect_srv/lib
 	install -D protect_srv/lib/libptcsrv.so $(STAGEDIR)/usr/lib/libptcsrv.so
 	install -D -m 644 -p protect_srv/include/protect_srv.h $(STAGEDIR)/usr/include/protect_srv.h
 	install -D -m 644 -p protect_srv/include/libptcsrv.h $(STAGEDIR)/usr/include/libptcsrv.h
 
 protect_srv: protect_srv/stamp-h1 shared $(if $(BCM_502L07P2),ethctl_lib) nvram $(if $(RTCONFIG_HND_ROUTER), wlcsm)
-	$(MAKE) -C $@ && $(MAKE) $@-stage
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ && $(MAKE) $@-stage
 
 protect_srv-install: protect_srv
 	install -d $(INSTALLDIR)/protect_srv/usr/lib/
@@ -4686,7 +4711,7 @@ protect_srv-install: protect_srv
 	$(STRIP) $(INSTALLDIR)/protect_srv/usr/sbin/req_ptcsrv
 
 protect_srv-clean:
-	-$(MAKE) -C protect_srv clean
+	-$(MAKE) $(if $(COLD_BUILD),-j1,) -C protect_srv clean
 	@rm -f protect_srv/stamp-h1
 
 socat/Makefile:
@@ -4700,10 +4725,10 @@ socat/Makefile:
 	touch $@
 
 socat: socat/Makefile
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 socat-clean:
-	[ ! -f socat/Makefile ] || $(MAKE) -C socat distclean
+	[ ! -f socat/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C socat distclean
 	@rm -f socat/Makefile
 
 socat-install:
@@ -4768,7 +4793,9 @@ ipaddr/stamp-h1:
 
 ipaddr: ipaddr/stamp-h1
 	@$(SEP)
-	@$(MAKE) -C ipaddr CC=$(CC)
+	# ipchker links -lipaddr without depending on the ipaddr target: under -j
+	# it links before libipaddr.so exists ("ld: cannot find -lipaddr")
+	@$(MAKE) -j1 -C ipaddr CC=$(CC)
 
 ipaddr-install: ipaddr
 	install -D ipaddr/libipaddr.so $(INSTALLDIR)/$</usr/lib/libipaddr.so
@@ -4776,7 +4803,7 @@ ipaddr-install: ipaddr
 
 ipaddr-clean:
 	@$(SEP)
-	@$(MAKE) -C ipaddr clean
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C ipaddr clean
 	rm -rf ipaddr/stamp-h1
 
 libpcap/stamp-h1:
@@ -4853,7 +4880,7 @@ libqcsapi_client_10g-install: libqcsapi_client_10g
 	$(STRIP) $(TARGETDIR)/lib/libuClibc-0.9.33.2.so
 
 libbcm:
-	@[ ! -f libbcm/Makefile ] || $(MAKE) -C libbcm
+	@[ ! -f libbcm/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libbcm
 
 libbcm-install:
 	install -D libbcm/libbcm.so $(INSTALLDIR)/libbcm/usr/lib/libbcm.so
@@ -4864,7 +4891,7 @@ strace-4.8-install:
 	$(STRIP) $(INSTALLDIR)/strace-4.8/usr/sbin/strace
 
 lldpd-0.9.8: $(if $(RTCONFIG_AMAS),json-c libevent-2.0.21) jansson-2.7 lldpd-0.9.8/Makefile
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 lldpd-0.9.8/Makefile:
 	cd lldpd-0.9.8 && autoreconf -i -f && \
@@ -4886,9 +4913,9 @@ lldpd-0.9.8-install: lldpd-0.9.8
 	cd $(INSTALLDIR)/lldpd-0.9.8/usr/lib && ln -sf liblldpctl.so.4.8.0 liblldpctl.so && ln -sf liblldpctl.so.4.8.0 liblldpctl.so.4
 
 lldpd-0.9.8-clean:
-	[ ! -f lldpd-0.9.8/Makefile ] || $(MAKE) -C lldpd-0.9.8 clean
+	[ ! -f lldpd-0.9.8/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C lldpd-0.9.8 clean
 	@rm -f lldpd-0.9.8/Makefile
-	[ ! -f lldpd-0.9.8/libevent/Makefile ] || $(MAKE) -C lldpd-0.9.8/libevent clean
+	[ ! -f lldpd-0.9.8/libevent/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C lldpd-0.9.8/libevent clean
 	@rm -f lldpd-0.9.8/libevent/Makefile
 
 lldpd-1.0.11: $(if $(RTCONFIG_AMAS),json-c libevent-2.0.21) jansson-2.7 lldpd-1.0.11/Makefile
@@ -4936,7 +4963,7 @@ libevent-2.0.21-install: libevent-2.0.21
 	cd $(INSTALLDIR)/$</usr/lib/ && ln -sf libevent-2.0.so.5 libevent.so
 
 libevent-2.0.21-clean:
-	[ ! -f libevent-2.0.21/Makefile ] || $(MAKE) -C libevent-2.0.21 distclean
+	[ ! -f libevent-2.0.21/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C libevent-2.0.21 distclean
 	@rm -f libevent-2.0.21/Makefile
 
 tor: openssl zlib libevent-2.0.21 tor/Makefile
@@ -4956,7 +4983,7 @@ tor-install:
 	$(STRIP) $(INSTALLDIR)/tor/usr/sbin/Tor
 
 tor-clean:
-	[ ! -f tor/Makefile ] || $(MAKE) -C tor clean
+	[ ! -f tor/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C tor clean
 	@rm -f tor/Makefile
 
 iproute2:
@@ -4973,7 +5000,7 @@ iproute2-install: iproute2
 
 iproute2-3.x: kernel_header iptables-1.4.x
 	@$(SEP)
-	@$(MAKE) -C $@ IPTABLES_DIR=$(TOP)/iptables-1.4.x KERNEL_INCLUDE=$(TOP)/kernel_header/include EXTRACFLAGS="$(EXTRACFLAGS) $(if $(RTCONFIG_IPV6),-DUSE_IPV6,-DNO_IPV6)" && $(MAKE) -C $@ stage
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ IPTABLES_DIR=$(TOP)/iptables-1.4.x KERNEL_INCLUDE=$(TOP)/kernel_header/include EXTRACFLAGS="$(EXTRACFLAGS) $(if $(RTCONFIG_IPV6),-DUSE_IPV6,-DNO_IPV6)" && $(MAKE) -C $@ stage
 
 iproute2-3.x-install: iproute2-3.x
 	install -D iproute2-3.x/tc/tc $(INSTALLDIR)/iproute2-3.x/usr/sbin/tc
@@ -4987,7 +5014,7 @@ iproute2-3.x-install: iproute2-3.x
 	fi
 
 iproute2-3.x-clean:
-	-@$(MAKE) -C iproute2-3.x clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C iproute2-3.x clean
 	-rm -f iproute2-3.x/Config
 
 iproute2-3.15.0: kernel_header iptables-1.4.21
@@ -5110,7 +5137,7 @@ endif
 rstats: nvram$(BCMEX)$(EX7) shared $(if $(BCM_502L07P2),ethctl_lib)
 
 rstats-install:
-	$(MAKE) -C rstats INSTALLDIR=$(INSTALLDIR)/rstats install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C rstats INSTALLDIR=$(INSTALLDIR)/rstats install
 
 dropbear/config.h.in: $(if $(RTCONFIG_PROTECTION_SERVER),protect_srv-stage,)
 
@@ -5145,7 +5172,7 @@ dropbear-install:
 	ln -sf ../bin/dropbearmulti dropbear
 
 dropbear-clean:
-	-@$(MAKE) -C dropbear clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C dropbear clean
 	@rm -f dropbear/config.h
 
 wtfast-configure:
@@ -5186,10 +5213,10 @@ sqlite/stamp-h1:
 	touch $@
 
 sqlite: sqlite/stamp-h1
-	@$(MAKE) -C sqlite all
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C sqlite all
 
 sqlite-clean:
-	-@$(MAKE) -C sqlite clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C sqlite clean
 	@cd sqlite && rm -rf stamp-h1 Makefile autom4te.cache config.log config.status libtool sqlite3.pc
 
 sqlite-install: sqlite
@@ -5274,7 +5301,7 @@ ffmpeg: ffmpeg/stamp-h1 $(if $(FFMPEG_ZLIB_REQD),zlib,)
 	$(MAKE) -C ffmpeg all $(PARALLEL_BUILD)
 
 ffmpeg-clean:
-	-@$(MAKE) -C ffmpeg clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C ffmpeg clean
 	@rm -f ffmpeg/stamp-h1 ffmpeg/config.h ffmpeg/config.mak
 
 ffmpeg-install: ffmpeg
@@ -5299,10 +5326,10 @@ libogg/stamp-h1:
 	touch libogg/aclocal.m4
 
 libogg: libogg/stamp-h1
-	@$(MAKE) -C libogg all
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libogg all
 
 libogg-clean:
-	-@$(MAKE) -C libogg clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libogg clean
 	@rm -f libogg/stamp-h1
 
 libogg-install: libogg
@@ -5326,7 +5353,7 @@ flac: flac/stamp-h1 libogg
 	@$(MAKE) -C flac/src/libFLAC all $(PARALLEL_BUILD)
 
 flac-clean:
-	-@$(MAKE) -C flac clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C flac clean
 	@rm -f flac/stamp-h1
 
 flac-install: flac
@@ -5345,7 +5372,7 @@ jpeg: jpeg/stamp-h1
 	@$(MAKE) -C jpeg LIBTOOL="" O=o A=a CC=$(CC) AR2="touch" libjpeg.a libjpeg.so $(PARALLEL_BUILD)
 
 jpeg-clean:
-	-@$(MAKE) -C jpeg clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C jpeg clean
 	@rm -f jpeg/stamp-h1
 
 jpeg-install:
@@ -5366,7 +5393,7 @@ libexif: libexif/stamp-h1
 	@$(MAKE) -C libexif all $(PARALLEL_BUILD)
 
 libexif-clean:
-	-@$(MAKE) -C libexif clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libexif clean
 	@rm -f libexif/stamp-h1
 
 libexif-install: libexif
@@ -5383,10 +5410,10 @@ zlib/stamp-h1:
 	touch $@
 
 zlib: zlib/stamp-h1
-	@$(MAKE) -C zlib CC=$(CC) AR="ar" RANLIB=$(RANLIB) LD=$(LD) all && $(MAKE) $@-stage
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C zlib CC=$(CC) AR="ar" RANLIB=$(RANLIB) LD=$(LD) all && $(MAKE) $@-stage
 
 zlib-clean:
-	-@$(MAKE) -C zlib clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C zlib clean
 	@rm -f zlib/stamp-h1
 
 zlib-install:
@@ -5416,7 +5443,7 @@ libid3tag: libid3tag/stamp-h1 zlib
 	@$(MAKE) -C libid3tag all $(PARALLEL_BUILD)
 
 libid3tag-clean:
-	-@$(MAKE) -C libid3tag clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libid3tag clean
 	@rm -f libid3tag/stamp-h1
 
 libid3tag-install: libid3tag
@@ -5443,7 +5470,7 @@ libvorbis: libvorbis/stamp-h1
 	@$(MAKE) -C libvorbis/lib all $(PARALLEL_BUILD)
 
 libvorbis-clean:
-	-@$(MAKE) -C libvorbis clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libvorbis clean
 	@rm -f libvorbis/stamp-h1
 
 libvorbis-install: libvorbis
@@ -5456,7 +5483,7 @@ endif
 minidlna: zlib sqlite ffmpeg libogg flac jpeg libexif libid3tag libvorbis minidlna/Makefile
 	@$(SEP)
 	@cd minidlna && ./genosver.sh
-	$(MAKE) -C minidlna CC=$(CC) $(if $(MEDIA_SERVER_STATIC),STATIC=1) $(if $(RTCONFIG_MEDIASERVER_LIMIT),MS_LIMIT=1) minidlna
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C minidlna CC=$(CC) $(if $(MEDIA_SERVER_STATIC),STATIC=1) $(if $(RTCONFIG_MEDIASERVER_LIMIT),MS_LIMIT=1) minidlna
 
 libgdbm/stamp-h1:
 	cd libgdbm && \
@@ -5467,10 +5494,10 @@ libgdbm/stamp-h1:
 	touch $@
 
 libgdbm: libgdbm/stamp-h1
-	@$(MAKE) -C libgdbm
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libgdbm
 
 libgdbm-clean:
-	-@$(MAKE) -C libgdbm clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libgdbm clean
 	@rm -f libgdbm/stamp-h1
 
 libgdbm-install:
@@ -5528,14 +5555,14 @@ igmpproxy/Makefile:
 
 igmpproxy: igmpproxy/Makefile
 	@$(SEP)
-	@$(MAKE) -C igmpproxy/src
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C igmpproxy/src
 
 igmpproxy-install: igmpproxy
 	install -D igmpproxy/src/igmpproxy $(INSTALLDIR)/igmpproxy/usr/sbin/igmpproxy
 	$(STRIP) $(INSTALLDIR)/igmpproxy/usr/sbin/igmpproxy
 
 igmpproxy-clean:
-	[ ! -f igmpproxy/Makefile ] || $(MAKE) -C igmpproxy distclean
+	[ ! -f igmpproxy/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C igmpproxy distclean
 	@rm -f igmpproxy/Makefile
 
 improxy:
@@ -5559,7 +5586,7 @@ snooper:
 ifeq ($(or $(RTCONFIG_QCA),$(RTCONFIG_REALTEK),$(RTCONFIG_ALPINE),$(RTCONFIG_LANTIQ)),y)
 	@true
 else
-	$(MAKE) -C snooper EXTRACFLAGS="-I$(SRCBASE)/include $(EXTRACFLAGS)" \
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C snooper EXTRACFLAGS="-I$(SRCBASE)/include $(EXTRACFLAGS)" \
 		SWITCH=$(if $(RTCONFIG_RALINK),ralink,broadcom)
 endif
 
@@ -5572,10 +5599,10 @@ else
 endif
 
 snooper-clean:
-	$(MAKE) -C snooper clean
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C snooper clean
 
 udpxy:
-	$(MAKE) -C $@ release NO_UDPXREC=yes \
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ release NO_UDPXREC=yes \
 	CDEFS="-O2 -ffunction-sections -fdata-sections $(if $(RTCONFIG_REALTEK),-fno-strict-aliasing,) $(EXTRACFLAGS)" \
 	LDFLAGS="-Wl,--gc-sections"
 
@@ -5629,16 +5656,16 @@ sysstate: json-c
 	@$(SEP)
 	echo "build sysstate"
 	echo $(BCMEX)
-	$(MAKE) -C sysstate
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C sysstate
 
 sysstate-clean:
 	echo "$(RTCONFIG_SYSSTATE)"
 	echo "clean sysstate"
-	$(MAKE) -C sysstate clean
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C sysstate clean
 
 sysstate-install:
 	echo "install sysstate"
-	$(MAKE) -C sysstate install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C sysstate install
 
 ahs: libasc json-c
 	@$(SEP)
@@ -5656,15 +5683,15 @@ ahs-install:
 libasc: openssl curl
 	@$(SEP)
 	echo "build libasc"
-	$(MAKE) -C libasc
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C libasc
 
 libasc-clean:
 	echo "clean libasc"
-	$(MAKE) -C libasc clean
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C libasc clean
 
 libasc-install:
 	echo "install libasc"
-	$(MAKE) -C libasc install
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C libasc install
 
 qsr10g_image:
 aqr107_image:
@@ -5947,24 +5974,24 @@ iw-install:
 endif
 
 udev:
-	$(MAKE) -C $@ CROSS_COMPILE=$(CROSS_COMPILE) EXTRACFLAGS="$(EXTRACFLAGS)" \
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ CROSS_COMPILE=$(CROSS_COMPILE) EXTRACFLAGS="$(EXTRACFLAGS)" \
 		PROGRAMS=udevtrigger
 
 udev-install: udev
 	install -d $(INSTALLDIR)
 	install -d $(TARGETDIR)
-	$(MAKE) -C udev DESTDIR=$(INSTALLDIR) prefix=/udev install-udevtrigger
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C udev DESTDIR=$(INSTALLDIR) prefix=/udev install-udevtrigger
 
 hotplug2:
 ifeq ($(HND_ROUTER_AX_6756),y)
-	$(MAKE) -C $@ CROSS_COMPILE=$(CROSS_COMPILE) EXTRACFLAGS="$(EXTRACFLAGS) $(if $(and $(RTCONFIG_QCA),$(RTCONFIG_MUSL_LIBC)),-DQCAMUSL,) -DRTCONFIG_HND_ROUTER_AX_6756"
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ CROSS_COMPILE=$(CROSS_COMPILE) EXTRACFLAGS="$(EXTRACFLAGS) $(if $(and $(RTCONFIG_QCA),$(RTCONFIG_MUSL_LIBC)),-DQCAMUSL,) -DRTCONFIG_HND_ROUTER_AX_6756"
 else
-	$(MAKE) -C $@ CROSS_COMPILE=$(CROSS_COMPILE) EXTRACFLAGS="$(EXTRACFLAGS) $(if $(and $(RTCONFIG_QCA),$(RTCONFIG_MUSL_LIBC)),-DQCAMUSL,)"
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ CROSS_COMPILE=$(CROSS_COMPILE) EXTRACFLAGS="$(EXTRACFLAGS) $(if $(and $(RTCONFIG_QCA),$(RTCONFIG_MUSL_LIBC)),-DQCAMUSL,)"
 endif
 
 hotplug2-install: hotplug2
-	$(MAKE) -C hotplug2 install PREFIX=$(INSTALLDIR)/hotplug2 SUBDIRS=""
-	$(MAKE) -C hotplug2/examples install PREFIX=$(INSTALLDIR)/hotplug2/rom KERNELVER=$(LINUX_KERNEL)
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C hotplug2 install PREFIX=$(INSTALLDIR)/hotplug2 SUBDIRS=""
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C hotplug2/examples install PREFIX=$(INSTALLDIR)/hotplug2/rom KERNELVER=$(LINUX_KERNEL)
 
 hotplug2_hnd:
 	+$(MAKE) -C hotplug2_hnd CROSS_COMPILE=$(CROSS_COMPILE)
@@ -6105,10 +6132,10 @@ libcap-ng/configure:
 
 libcap-ng: libcap-ng/configure
 	@$(SEP)
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 libcap-ng-clean:
-	$(MAKE) -C libcap-ng clean
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C libcap-ng clean
 	@rm -f libcap-ng/configure
 
 libcap-ng-install: libcap-ng
@@ -6146,7 +6173,7 @@ openpam-install: openpam
 	$(STRIP) -s $(INSTALLDIR)/openpam/usr/lib/pam_unix.so
 
 openpam-clean:
-	[ ! -f openpam/Makefile ] || $(MAKE) -C openpam distclean
+	[ ! -f openpam/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C openpam distclean
 	@rm -f openpam/Makefile
 
 easy-rsa:
@@ -6191,7 +6218,7 @@ openvpn/Makefile:
         )
 
 openvpn-clean:
-	[ ! -f openvpn/Makefile ] || $(MAKE) -C openvpn clean
+	[ ! -f openvpn/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C openvpn clean
 	@rm -f openvpn/Makefile
 
 openvpn-install:
@@ -6205,7 +6232,7 @@ openvpn-install:
 	fi
 
 sdparm-1.02: sdparm-1.02/Makefile
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 sdparm-1.02/Makefile: sdparm-1.02/configure
 	cd sdparm-1.02 && \
@@ -6224,7 +6251,7 @@ sdparm-1.02-install: sdparm-1.02
 	@$(STRIP) $(INSTALLDIR)/sdparm-1.02/usr/bin/sdparm
 
 sdparm-1.02-clean:
-	[ ! -f sdparm-1.02/Makefile ] || $(MAKE) -C sdparm-1.02 distclean
+	[ ! -f sdparm-1.02/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C sdparm-1.02 distclean
 	@rm -f sdparm-1.02/Makefile
 
 .PHONY: termcap
@@ -6311,6 +6338,10 @@ eapd$(BCMEX)$(EX7)-clean:
 	-@cd eapd$(BCMEX)$(EX7)/linux && make clean
 
 libdisk: $(if $(RTCONFIG_PERMISSION_MANAGEMENT),PMS_DBapis)
+	# internal targets (test_disk2 etc.) race with libdisk.so under the
+	# shared jobserver (observed at -j32: "ld: cannot find -ldisk");
+	# explicit rule with -j1 shadows the generic %: pattern for this package
+	@[ ! -d "libdisk" ] || ( $(SEP); $(MAKE) -j1 -C libdisk; )
 
 lighttpd-1.4.39/Makefile:
 	@$(SEP)
@@ -6354,7 +6385,7 @@ lighttpd-1.4.39-install:
 	fi
 
 lighttpd-1.4.39-clean:
-	-@$(MAKE) -C lighttpd-1.4.39 clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C lighttpd-1.4.39 clean
 	@rm -f lighttpd-1.4.39/stamp-h1
 
 aws-iot: shared aws-iot/Makefile
@@ -6375,7 +6406,7 @@ aws-iot-install:
 
 
 aws-iot-clean:
-	-@$(MAKE) -C aws-iot clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C aws-iot clean
 
 pcre-8.12/stamp-h1:
 	cd pcre-8.12 && \
@@ -6403,7 +6434,7 @@ pcre-8.31/stamp-h1:
 	[ -d pcre-8.31/m4 ] || mkdir pcre-8.31/m4
 
 pcre-8.31: pcre-8.31/stamp-h1
-	$(MAKE) $@-stage
+	$(MAKE) $(if $(COLD_BUILD),-j1,) $@-stage
 
 pcre-8.31-install: pcre-8.31
 	@$(SEP)
@@ -6417,7 +6448,7 @@ pcre-8.31-install: pcre-8.31
 	$(STRIP) -s $(INSTALLDIR)/pcre-8.31/usr/lib/libpcreposix.so.0.0.1
 
 pcre-8.31-clean:
-	-@$(MAKE) -C pcre-8.31 clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C pcre-8.31 clean
 	@rm -f pcre-8.31/stamp-h1
 
 libxml2/stamp-h1:
@@ -6438,7 +6469,7 @@ libxml2-install:
 	cd $(INSTALLDIR)/libxml2/usr/lib && ln -sf libxml2.so.2 libxml2.so
 
 libxml2-clean:
-	-@$(MAKE) -C libxml2 clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libxml2 clean
 	@rm -f libxml2/stamp-h1
 
 #libiconv-1.14
@@ -6448,7 +6479,7 @@ libiconv-1.14/stamp-h1:
 	touch $@
 
 libiconv-1.14:libiconv-1.14/stamp-h1
-	@$(MAKE) -C $@ CFLAGS="$(CFLAGS) $(if $(filter y,$(HND_ROUTER)),-DHND_ROUTER,)" && $(MAKE) $@-stage
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ CFLAGS="$(CFLAGS) $(if $(filter y,$(HND_ROUTER)),-DHND_ROUTER,)" && $(MAKE) $@-stage
 
 libiconv-1.14-install:
 	@$(SEP)
@@ -6461,12 +6492,12 @@ ifeq ($(RTCONFIG_USB_SMS_MODEM),y)
 endif
 
 libiconv-1.14-clean:
-	-@$(MAKE) -C libiconv-1.14 clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libiconv-1.14 clean
 	@rm -f libiconv-1.14/stamp-h1
 
 #smartsync_api add by tina
 smartsync_api:
-	$(MAKE) -C smartsync_api all
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C smartsync_api all
 
 smartsync_api-install:
 	@$(SEP)
@@ -6474,7 +6505,7 @@ smartsync_api-install:
 	$(STRIP) $(INSTALLDIR)/smartsync_api/usr/lib/libsmartsync_api.so
 
 smartsync_api-clean:
-	-@$(MAKE) -C smartsync_api clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C smartsync_api clean
 
 #ftpclient
 ftpclient/stamp-h1:
@@ -6497,14 +6528,14 @@ else
 endif
 
 ftpclient-clean:
-	-@$(MAKE) -C ftpclient clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C ftpclient clean
 
 #sambaclient
 sambaclient/stamp-h1:
 	touch $@
 
 sambaclient: sambaclient/stamp-h1
-	@$(MAKE) -C sambaclient
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C sambaclient
 
 sambaclient-install:
 	@$(SEP)
@@ -6521,7 +6552,7 @@ else
 endif
 
 sambaclient-clean:
-	-@$(MAKE) -C sambaclient clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C sambaclient clean
 	rm -rf sambaclient/stamp-h1
 
 #usbclient
@@ -6529,7 +6560,7 @@ usbclient/stamp-h1:
 	touch $@
 
 usbclient: usbclient/stamp-h1
-	@$(MAKE) -C usbclient
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C usbclient
 
 usbclient-install:
 	@$(SEP)
@@ -6546,7 +6577,7 @@ else
 endif
 
 usbclient-clean:
-	-@$(MAKE) -C usbclient clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C usbclient clean
 	rm -rf usbclient/stamp-h1
 
 ##strongswan/IPSEC
@@ -6605,6 +6636,9 @@ sw-hw-auth-clean:
 
 #add by alan
 #add install neon
+# under -j a multi-target rule runs its recipe once per target, concurrently;
+# serialize them (the first run creates both files, the second then no-ops)
+neon/config.h: | neon/Makefile
 neon/Makefile neon/config.h:
 	cd neon && \
 	$(CONFIGURE) CC=$(CC) \
@@ -6621,7 +6655,7 @@ neon/Makefile neon/config.h:
 	touch $@
 
 neon: libxml2 openssl neon/Makefile neon/config.h
-	$(MAKE) -C neon && $(MAKE) $@-stage
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C neon && $(MAKE) $@-stage
 
 neon-install:
 	@$(SEP)
@@ -6630,11 +6664,11 @@ neon-install:
 	cd $(INSTALLDIR)/neon/usr/lib && ln -sf libneon.so.27.3.2 libneon.so && ln -sf libneon.so.27.3.2 libneon.so.27
 
 neon-clean:
-	[ ! -f neon/Makefile ] || $(MAKE) -C neon distclean
+	[ ! -f neon/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C neon distclean
 	@rm -f neon/Makefile
 
 neon-stage:
-	@$(MAKE) -C neon install DESTDIR=$(STAGEDIR)
+	@$(MAKE) -j1 -C neon install DESTDIR=$(STAGEDIR)
 	@cp -f neon/src/webdav_base.h $(STAGEDIR)/usr/include
 
 #webdav_client
@@ -6642,7 +6676,7 @@ webdav_client/stamp-h1:
 	touch $@
 
 webdav_client: webdav_client/stamp-h1 nvram$(BCMEX)$(EX7) zlib libxml2 neon
-	@$(MAKE) -C webdav_client
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C webdav_client
 
 webdav_client-install: webdav_client
 	@$(SEP)
@@ -6650,7 +6684,7 @@ webdav_client-install: webdav_client
 	$(STRIP) $(INSTALLDIR)/webdav_client/usr/sbin/webdav_client
 
 webdav_client-clean:
-	-@$(MAKE) -C webdav_client clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C webdav_client clean
 	rm -rf webdav_client/stamp-h1
 
 #fbwifi
@@ -6676,7 +6710,7 @@ fb_wifi-clean:
 #libssh2
 libssh2-stage:
 	@$(SEP)
-	@$(MAKE) libssh2-1.10.0-stage
+	@$(MAKE) -j1 libssh2-1.10.0-stage
 
 libssh2-1.10.0/Makefile:
 	@$(SEP)
@@ -6757,7 +6791,7 @@ curl-install:
 #endif
 
 curl-clean:
-	[ ! -f curl/Makefile ] || $(MAKE) -C curl distclean
+	[ ! -f curl/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C curl distclean
 	@rm -f curl/Makefile
 # temporary curl-7.21.7 path compatibility
 	rm -f curl-7.21.7
@@ -6809,23 +6843,23 @@ net-snmp-5.7.2/stamp-h1:
 	@touch net-snmp-5.7.2/stamp-h1
 
 net-snmp-5.7.2: net-snmp-5.7.2/stamp-h1
-	@$(MAKE) -C net-snmp-5.7.2
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C net-snmp-5.7.2
 
 net-snmp-5.7.2-install:
-	@$(MAKE) -C net-snmp-5.7.2 install
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C net-snmp-5.7.2 install
 	rm -rf $(INSTALLDIR)/net-snmp-5.7.2/usr/lib/*.la
 	$(STRIP) $(INSTALLDIR)/net-snmp-5.7.2/usr/sbin/snmpd
 	$(STRIP) $(INSTALLDIR)/net-snmp-5.7.2/usr/lib/*.so*
 
 net-snmp-5.7.2-clean:
-	@[ ! -f net-snmp-5.7.2/Makefile ] || $(MAKE) -C net-snmp-5.7.2 clean
+	@[ ! -f net-snmp-5.7.2/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C net-snmp-5.7.2 clean
 	@rm -f net-snmp-5.7.2/Makefile net-snmp-5.7.2/stamp-h1
 
 asuswebstorage/stamp-h1:
 	touch $@
 
 asuswebstorage: asuswebstorage/stamp-h1
-	@$(MAKE) -C asuswebstorage
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C asuswebstorage
 
 asuswebstorage-install:
 	@$(SEP)
@@ -6833,7 +6867,7 @@ asuswebstorage-install:
 	$(STRIP) $(INSTALLDIR)/asuswebstorage/usr/sbin/asuswebstorage
 
 asuswebstorage-clean:
-	-@$(MAKE) -C asuswebstorage clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C asuswebstorage clean
 	rm -rf asuswebstorage/stamp-h1
 
 #google_client
@@ -6841,7 +6875,7 @@ google_client/stamp-h1:
 	touch $@
 
 google_client: google_client/stamp-h1
-	@$(MAKE) -C google_client
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C google_client
 
 google_client-install:
 	@$(SEP)
@@ -6849,7 +6883,7 @@ google_client-install:
 	$(STRIP) $(INSTALLDIR)/google_client/usr/sbin/google_client
 
 google_client-clean:
-	-@$(MAKE) -C google_client clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C google_client clean
 	rm -rf google_client/stamp-h1
 
 #dropbox_client
@@ -6857,7 +6891,7 @@ dropbox_client/stamp-h1:
 	touch $@
 
 dropbox_client: dropbox_client/stamp-h1
-	@$(MAKE) -C dropbox_client
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C dropbox_client
 
 dropbox_client-install:
 	@$(SEP)
@@ -6865,12 +6899,12 @@ dropbox_client-install:
 	$(STRIP) $(INSTALLDIR)/dropbox_client/usr/sbin/dropbox_client
 
 dropbox_client-clean:
-	-@$(MAKE) -C dropbox_client clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C dropbox_client clean
 	rm -rf dropbox_client/stamp-h1
 
 #inotify
 inotify:
-	@$(MAKE) -C inotify
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C inotify
 
 inotify-install: inotify
 	@$(SEP)
@@ -6878,7 +6912,7 @@ inotify-install: inotify
 	$(STRIP) $(INSTALLDIR)/inotify/usr/sbin/inotify
 
 inotify-clean:
-	-@$(MAKE) -C inotify clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C inotify clean
 
 wl$(BCMEX)$(EX7):
 	-@$(MAKE) -C wl$(BCMEX)$(EX7)
@@ -6908,7 +6942,7 @@ libgpg-error-1.10/stamp-h1:
 
 libgpg-error-1.10: libgpg-error-1.10/stamp-h1
 	@$(SEP)
-	$(MAKE) -C libgpg-error-1.10
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C libgpg-error-1.10
 
 libgpg-error-1.10-install:
 	install -D libgpg-error-1.10/src/.libs/libgpg-error.so.0.8.0 $(INSTALLDIR)/libgpg-error-1.10/usr/lib/libgpg-error.so.0.8.0
@@ -6916,7 +6950,7 @@ libgpg-error-1.10-install:
 	cd $(INSTALLDIR)/libgpg-error-1.10/usr/lib && ln -sf libgpg-error.so.0.8.0 libgpg-error.so.0
 
 libgpg-error-1.10-clean:
-	-@$(MAKE) -C libgpg-error-1.10 clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libgpg-error-1.10 clean
 	@rm -f libgpg-error-1.10/stamp-h1
 
 #libgcrypt-1.5.1
@@ -6928,7 +6962,7 @@ libgcrypt-1.5.1/stamp-h1: libgpg-error-1.10
 
 libgcrypt-1.5.1: libgcrypt-1.5.1/stamp-h1
 	@$(SEP)
-	@$(MAKE) -C libgcrypt-1.5.1
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libgcrypt-1.5.1
 
 libgcrypt-1.5.1-install:
 	install -D libgcrypt-1.5.1/src/.libs/libgcrypt.so.11.8.0 $(INSTALLDIR)/libgcrypt-1.5.1/usr/lib/libgcrypt.so.11.8.0
@@ -6936,7 +6970,7 @@ libgcrypt-1.5.1-install:
 	cd $(INSTALLDIR)/libgcrypt-1.5.1/usr/lib && ln -sf libgcrypt.so.11.8.0 libgcrypt.so.11
 
 libgcrypt-1.5.1-clean:
-	-@$(MAKE) -C libgcrypt-1.5.1 clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C libgcrypt-1.5.1 clean
 	@rm -f libgcrypt-1.5.1/stamp-h1
 
 #db-4.8.30
@@ -6982,12 +7016,18 @@ db-4.8.30-install:
 #	@$(MAKE) -C db-4.8.30/build_unix install
 
 db-4.8.30-clean:
-	-@$(MAKE) -C db-4.8.30 clean
-	-@$(MAKE) -C db-4.8.30/build_unix clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C db-4.8.30 clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C db-4.8.30/build_unix clean
 	@rm -f db-4.8.30/build_unix/stamp-h1
 
 netatalk-3.0.5-dep: openssl libgcrypt-1.5.1 db-4.8.30 libevent-2.0.21
 
+netatalk-3.0.5/stamp-h1: | netaconfig
+# netaconfig's recipe runs `$(MAKE) netatalk-3.0.5-dep`, which builds db-4.8.30,
+# libgcrypt and libgpg-error in a NEW make process - concurrently with the wave
+# building the same packages (duplicate configure in one directory). Declaring
+# the dependency here makes the recursive call a no-op.
+netaconfig: netatalk-3.0.5-dep
 netaconfig netatalk-3.0.5/stamp-h1:
 	if [ ! -f netatalk-3.0.5/stamp-h1 ] ; then \
 		$(MAKE) netatalk-3.0.5-dep ; \
@@ -7052,7 +7092,7 @@ netatalk-3.0.5-install:
 	fi
 
 netatalk-3.0.5-clean:
-	-@$(MAKE) -C netatalk-3.0.5 distclean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C netatalk-3.0.5 distclean
 	@rm -f netatalk-3.0.5/stamp-h1
 
 hndck:
@@ -7074,12 +7114,12 @@ expat-2.0.1-install:
 	cd $(INSTALLDIR)/expat-2.0.1/usr/lib && ln -sf libexpat.so.1.5.2 libexpat.so.1
 
 expat-2.0.1-clean:
-	-@$(MAKE) -C expat-2.0.1 clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C expat-2.0.1 clean
 	@rm -f expat-2.0.1/stamp-h1
 
 avahi: expat-2.0.1 libdaemon avahi/Makefile
 	@$(SEP)
-	@$(MAKE) -j 8 -C $@
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -j 8 -C $@
 
 avahi/Makefile: avahi/configure
 	cd avahi && $(CONFIGURE) \
@@ -7115,7 +7155,7 @@ avahi-install: avahi
 	cd $(INSTALLDIR)/avahi/usr/lib && ln -sf libavahi-core.so.7.1.0 libavahi-core.so.7
 
 avahi-clean:
-	[ ! -f avahi/Makefile ] || $(MAKE) -C avahi distclean
+	[ ! -f avahi/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C avahi distclean
 	@rm -f avahi/Makefile
 
 #avahi-0.6.31
@@ -7164,10 +7204,10 @@ tuxera:
 
 tuxera-install:
 	@echo [tuxera-install]
-	@[ ! -d tuxera ] || $(MAKE) -C tuxera install INSTALLDIR=$(INSTALLDIR)/tuxera
+	@[ ! -d tuxera ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C tuxera install INSTALLDIR=$(INSTALLDIR)/tuxera
 
 netstat-nat-clean:
-	-@$(MAKE) -C netstat-nat clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C netstat-nat clean
 	@rm -f netstat-nat/Makefile
 	@rm -f netstat-nat/stamp-h1
 
@@ -7183,7 +7223,7 @@ netstat-nat/stamp-h1:
 	@touch $@
 
 netstat-nat: netstat-nat/stamp-h1
-	$(MAKE) -C netstat-nat
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C netstat-nat
 
 sd-idle: sd-idle/sd-idle-2.6
 	cd sd-idle && \
@@ -7332,10 +7372,10 @@ email-3.1.3/Makefile: openssl
 endif
 
 email-3.1.3: email-3.1.3/Makefile
-	$(MAKE) -C email-3.1.3
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C email-3.1.3
 
 email-3.1.3-clean:
-	-[ ! -f email-3.1.3/Makefile ] || $(MAKE) -C email-3.1.3 distclean
+	-[ ! -f email-3.1.3/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C email-3.1.3 distclean
 	@rm -f email-3.1.3/Makefile
 
 email-3.1.3-install:
@@ -7430,7 +7470,7 @@ wget: openssl zlib wget/Makefile
 	$(MAKE) -C $@ $(PARALLEL_BUILD)
 
 wget-clean:
-	[ ! -f wget/Makefile ] || $(MAKE) -C wget distclean
+	[ ! -f wget/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C wget distclean
 	@rm -f wget/Makefile
 
 wget-install:
@@ -7475,7 +7515,7 @@ qca-wifi.collard-10.4-clean:
 	$(RM) -f qca-wifi.collard-10.4/source/lsdk_flags
 
 qca-wifi.collard-10.4-stage:
-	$(MAKE) -C qca-wifi.collard-10.4 stage
+	$(MAKE) -j1 -C qca-wifi.collard-10.4 stage
 
 qca-wifi-qca9990: qca-nss-drv
 	$(MAKE) -C $@ && $(MAKE) $@-stage
@@ -7488,7 +7528,7 @@ qca-wifi-qca9990-clean:
 	$(RM) -f qca-wifi-qca9990/lsdk_flags
 
 qca-wifi-qca9990-stage:
-	$(MAKE) -C qca-wifi-qca9990 stage
+	$(MAKE) -j1 -C qca-wifi-qca9990 stage
 
 qca-hostap-collard.10.4: qca-wifi.collard-10.4 libnl-bf openssl
 	$(MAKE) -C $@ && $(MAKE) $@-stage
@@ -7497,7 +7537,7 @@ qca-ssdk.collard:
 	$(MAKE) -C $@ && $(MAKE) $@-stage
 
 qca-ssdk.collard-stage:
-	$(MAKE) -C qca-ssdk.collard stage
+	$(MAKE) -j1 -C qca-ssdk.collard stage
 
 qca-ssdk-shell.collard:
 	$(MAKE) -C $@
@@ -7509,13 +7549,13 @@ qca-ssdk:
 	$(MAKE) -C $@ && $(MAKE) $@-stage
 
 qca-ssdk-stage:
-	$(MAKE) -C qca-ssdk stage
+	$(MAKE) -j1 -C qca-ssdk stage
 
 qca-ssdk30:
 	$(MAKE) -C $@ && $(MAKE) $@-stage
 
 qca-ssdk30-stage:
-	$(MAKE) -C qca-ssdk30 stage
+	$(MAKE) -j1 -C qca-ssdk30 stage
 
 .PHONY: lm-sensors-master btconfig ethtool-3.7 i2c-tools-3.1.2 i2c-tools-2013-12-15 bluez-5.56
 ethtool-3.7/configure:
@@ -7737,7 +7777,7 @@ jansson-2.7/Makefile:
 		--sysconfdir=/etc --datadir=/usr/share --localstatedir=/var --mandir=/usr/man --infodir=/usr/info
 
 jansson-2.7: jansson-2.7/Makefile
-	@$(MAKE) -C $@ && $(MAKE) $@-stage
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ && $(MAKE) $@-stage
 	## a workaround to avoid libtool error
 	sed 's|/usr/lib|$(STAGEDIR)/usr/lib|g' -i $(STAGEDIR)/usr/lib/libjansson.la
 
@@ -7748,7 +7788,7 @@ jansson-2.7-install: jansson-2.7
 		ln -sf libjansson.so libjansson.so.4
 
 jansson-2.7-clean:
-	[ ! -f jansson-2.7/Makefile ] || $(MAKE) -C jansson-2.7 clean
+	[ ! -f jansson-2.7/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C jansson-2.7 clean
 	@rm -f jansson-2.7/Makefile
 
 libffi-3.0.11/Makefile: libffi-3.0.11/configure
@@ -7889,10 +7929,10 @@ ncurses-6.0/Makefile: ncurses-6.0/configure
 
 ncurses-6.0: ncurses-6.0/Makefile
 	@$(SEP)
-	cd ncurses-6.0 && $(MAKE) && $(MAKE) -C misc pc-files
+	cd ncurses-6.0 && $(MAKE) $(if $(COLD_BUILD),-j1,) && $(MAKE) -C misc pc-files
 
 ncurses-6.0-clean:
-	[ ! -f ncurses-6.0/Makefile ] || $(MAKE) -C ncurses-6.0 distclean
+	[ ! -f ncurses-6.0/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C ncurses-6.0 distclean
 
 ncurses-6.0-install: ncurses-6.0
 	install -D ncurses-6.0/lib/libform.so.6.0 $(INSTALLDIR)/ncurses-6.0/usr/lib/libform.so.6.0
@@ -7926,16 +7966,16 @@ nano/Makefile:
 		--disable-libmagic --disable-nls
 
 nano-clean:
-	-@$(MAKE) -C nano distclean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C nano distclean
 	@rm -f nano/Makefile
 
 nano-install:
-	@$(MAKE) -C nano install-exec INSTALLDIR=$(INSTALLDIR)/nano/usr/bin/nano
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C nano install-exec INSTALLDIR=$(INSTALLDIR)/nano/usr/bin/nano
 	$(STRIP) $(INSTALLDIR)/nano/usr/bin/nano
 
 nano: ncurses-6.0 nano/Makefile
 	@$(SEP)
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 nettle/stamp-h1:
 	@cd nettle && \
@@ -7949,10 +7989,10 @@ nettle/stamp-h1:
 nettle: nettle/stamp-h1
 	@$(SEP)
 	@$(MAKE) -C nettle $(PARALLEL_BUILD)
-	@$(MAKE) -C nettle install
+	@$(MAKE) $(if $(COLD_BUILD),-j1,) -C nettle install
 
 nettle-clean:
-	-@$(MAKE) -C nettle clean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C nettle clean
 	@rm -f nettle/stamp-h1
 	@rm -rf nettle/include nettle/lib
 
@@ -8020,10 +8060,10 @@ nfs-utils-1.3.4/stamp-h1:
 	@touch $@
 
 nfs-utils-1.3.4: nfs-utils-1.3.4/stamp-h1
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 nfs-utils-1.3.4-clean:
-	-@$(MAKE) -C nfs-utils-1.3.4 distclean
+	-@$(MAKE) $(if $(COLD_BUILD),-j1,) -C nfs-utils-1.3.4 distclean
 	@rm -f nfs-utils-1.3.4/stamp-h1
 
 nfs-utils-1.3.4-install:
@@ -8035,7 +8075,7 @@ nfs-utils-1.3.4-install:
 	$(STRIP) $(INSTALLDIR)/nfs-utils-1.3.4/usr/sbin/*
 
 portmap: portmap/Makefile
-	$(MAKE) -C $@  EXTRACFLAGS="$(EXTRACFLAGS) -Os" NO_TCP_WRAPPER=y RPCUSER=nobody
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@  EXTRACFLAGS="$(EXTRACFLAGS) -Os" NO_TCP_WRAPPER=y RPCUSER=nobody
 
 portmap-install:
 	install -D portmap/portmap $(INSTALLDIR)/portmap/usr/sbin/portmap
@@ -8043,7 +8083,7 @@ portmap-install:
 
 libovpn: shared nvram$(BCMEX)$(EX7)
 	@$(SEP)
-	$(MAKE) -C libovpn
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C libovpn
 
 jitterentropy-rngd:
 	@$(SEP)
@@ -8067,19 +8107,19 @@ haveged-install:
 	$(STRIP) $(INSTALLDIR)/haveged/usr/sbin/haveged
 
 haveged-clean:
-	[ ! -f haveged/Makefile ] || $(MAKE) -C haveged clean
+	[ ! -f haveged/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C haveged clean
 	@rm -f haveged/Makefile
 
 wsdd2:
 	@$(SEP)
-	$(MAKE) CFLAGS+="-DASUSWRT -Os -std=gnu99" -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) CFLAGS+="-DASUSWRT -Os -std=gnu99" -C $@
 
 wsdd2-install:
 	install -D wsdd2/wsdd2 $(INSTALLDIR)/wsdd2/usr/sbin/wsdd2
 	$(STRIP) $(INSTALLDIR)/wsdd2/usr/sbin/wsdd2
 
 wsdd2-clean:
-	$(MAKE) -C wsdd2 clean
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C wsdd2 clean
 
 # End merlin components
 
@@ -8207,7 +8247,7 @@ sysstat-10.0.3-install:
 	rm -rf $(INSTALLDIR)/sysstat-10.0.3/var
 
 asd: shared $(if $(BCM_502L07P2),ethctl_lib) nvram$(BCMEX)$(EX7) curl openssl libasc
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 asd-install:
 	install -D asd/asd $(INSTALLDIR)/asd/usr/bin/asd
@@ -8216,7 +8256,7 @@ asd-install:
 	$(if $(RTCONFIG_DEBUG),,$(STRIP) $(INSTALLDIR)/asd/usr/lib/libasd.so)
 
 asd-clean:
-	$(MAKE) -C asd clean
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C asd clean
 
 
 #
@@ -8229,10 +8269,12 @@ appx:
 .PHONY : appx
 
 asusnatnl: openssl
-	$(MAKE) -C $@ $(shell if [[ "$(HND_ROUTER)" = "y" ]] ; then echo "LD="""; else echo ""; fi)
+	# pjproject creates output/ directories in one step and compiles in another;
+	# under the shared jobserver the compiles win the race ("can't create ...o")
+	$(MAKE) -j1 -C $@ $(shell if [[ "$(HND_ROUTER)" = "y" ]] ; then echo "LD="""; else echo ""; fi)
 
 asusnatnl-clean:
-	$(MAKE) -C asusnatnl clean
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C asusnatnl clean
 
 asusnatnl-install:
 	if [ -f asusnatnl/natnl/libasusnatnl.so ] ; then \
@@ -8325,10 +8367,10 @@ uploader-install:
 
 amas-utils: json-c openssl nvram${BCMEX}$(EX7)
 	CC=$(CC) CXX=$(CXX) AR=$(AR) RANLIB=$(RANLIB) LD=$(LD) CFLAGS="$(if $(RTCONFIG_DEBUG),-g,-Os) -Wall $(EXTRACFLAGS)" \
-	$(MAKE) -C $@
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@
 
 amas-utils-clean:
-	$(MAKE) -C amas-utils clean
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C amas-utils clean
 
 amas-utils-install:
 	install -d $(INSTALLDIR)/amas-utils/usr/lib/
@@ -8355,7 +8397,7 @@ else
 endif
 
 json-c: json-c/stamp-h1
-	$(MAKE) -C $@ && $(MAKE) $@-stage
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C $@ && $(MAKE) $@-stage
 
 json-c-install:
 	install -D json-c/.libs/libjson-c.so.2.0.2 $(INSTALLDIR)/json-c/usr/lib/libjson-c.so.2.0.2
@@ -8365,7 +8407,7 @@ json-c-install:
 		ln -sf libjson-c.so.2.0.2 libjson-c.so.2
 
 json-c-clean:
-	-@[ ! -f json-c/Makefile ] || $(MAKE) -C json-c clean
+	-@[ ! -f json-c/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C json-c clean
 	-@rm -f json-c/stamp-h1
 
 phddns/stamp-h1:
@@ -8384,14 +8426,14 @@ else
 endif
 
 phddns: phddns/stamp-h1
-	$(MAKE) -C phddns
+	$(MAKE) $(if $(COLD_BUILD),-j1,) -C phddns
 
 phddns-install:
 	install -D phddns/src/phddns $(INSTALLDIR)/phddns/usr/sbin/phddns
 	$(STRIP) $(INSTALLDIR)/phddns/usr/sbin/phddns
 
 phddns-clean:
-	@[ ! -f phddns/Makefile ] || $(MAKE) -C phddns clean
+	@[ ! -f phddns/Makefile ] || $(MAKE) $(if $(COLD_BUILD),-j1,) -C phddns clean
 	@rm -f phddns/stamp-h1
 
 quicksec-7.0:
@@ -9578,6 +9620,42 @@ endif
 
 
 #
+# Parallel package build (RTCONFIG_BCMARM, models in PKG_PARALLEL_MODELS, GNU make >= 4.4; opt out with PKG_SERIAL=y)
+#
+ifeq ($(pkg_parallel),y)
+empty :=
+uniq = $(if $1,$(firstword $1) $(call uniq,$(filter-out $(firstword $1),$1)))
+obj-pkgs = $(call uniq,$(filter-out $(obj-prelibs),$(obj-y)))
+pkg-wave-0 := libdisk libpasswd libasuslog libletsencrypt libovpn json-c sqlite nettle libyaml libxml2 zlib lz4 libnfnetlink-1.0.1 libmnl-1.0.4 libevent-2.0.21 jansson-2.7 libusb10 libogg jpeg libexif libvorbis libgdbm expat-2.0.1 libdaemon pppd lzo libcap-ng openpam ncurses-6.0 samba-3.5.8 pcre-8.31 e2fsprogs libiconv-1.14 libconfuse openssl
+pkg-wave-1 := bwdpi_source mssl curl iptables-1.4.x libnetfilter_conntrack-1.0.7 libid3tag flac ffmpeg lldpd-0.9.8 amas-utils libubox neon libnetfilter_cttimeout-1.0.0
+pkg-wave-2 := libasc wb
+pkg-wave-3 := nt_center
+pkg-wave-4 := wlc_nt
+pkg-wave-5 := cfg_mnt
+pkg-wave-6 := rc aaews
+# prerequisites that the serial build only gets from list order
+httpd: libasuslog libletsencrypt libovpn
+aws-iot: curl json-c
+email-3.1.3: sqlite openssl nt_center
+infosvr: json-c jansson-2.7
+net-snmp-5.7.2: openssl
+neon: zlib
+mastiff: aaews
+openvpn: lz4
+dnsmasq: openssl
+
+pkgs: $(call uniq,$(filter $(pkg-wave-0),$(obj-pkgs))) .WAIT \
+	$(call uniq,$(filter $(pkg-wave-1),$(obj-pkgs))) .WAIT \
+	$(call uniq,$(filter $(pkg-wave-2),$(obj-pkgs))) .WAIT \
+	$(call uniq,$(filter $(pkg-wave-3),$(obj-pkgs))) .WAIT \
+	$(call uniq,$(filter $(pkg-wave-4),$(obj-pkgs))) .WAIT \
+	$(call uniq,$(filter $(pkg-wave-5),$(obj-pkgs))) .WAIT \
+	$(call uniq,$(filter $(pkg-wave-6),$(obj-pkgs))) .WAIT \
+	$(call uniq,$(filter-out $(pkg-wave-0) $(pkg-wave-1) $(pkg-wave-2) $(pkg-wave-3) $(pkg-wave-4) $(pkg-wave-5) $(pkg-wave-6),$(obj-pkgs)))
+.PHONY: pkgs
+endif
+
+#
 # Generic rules
 #
 
@@ -9585,6 +9663,12 @@ endif
 	@echo "$* (nodep)"
 	@$(eval TOPX_DIR:=$(firstword $(wildcard $(TOP_PLATFORM)/$*) $(wildcard $*)))
 	@[ ! -d "$(TOPX_DIR)" ] || $(MAKE) -C $(TOPX_DIR)
+
+# LPRng: internal ar races with object compilation under the shared jobserver
+# (observed: liblpr.a held a truncated utilities.o -> undefined safestrcmp);
+# explicit -j1 rule shadows the generic %: pattern for this package
+LPRng:
+	@[ ! -d "LPRng" ] || ( $(SEP); $(MAKE) -j1 -C LPRng; )
 
 %:
 	@$(eval TOPX_DIR:=$(firstword $(wildcard $(TOP_PLATFORM)/$*) $(wildcard $*)))
@@ -9604,7 +9688,7 @@ endif
 %-stage:
 	@echo $*
 	@$(eval TOPX_DIR:=$(firstword $(wildcard $(TOP_PLATFORM)/$*) $(wildcard $*)))
-	@[ ! -d "$(TOPX_DIR)" ] || $(MAKE) -C $(TOPX_DIR) install DESTDIR=$(STAGEDIR) INSTALLDIR=$(INSTALLDIR)/$*
+	@[ ! -d "$(TOPX_DIR)" ] || $(MAKE) -j1 -C $(TOPX_DIR) install DESTDIR=$(STAGEDIR) INSTALLDIR=$(INSTALLDIR)/$*
 
 %-build:
 	@$(eval TOPX_DIR:=$(firstword $(wildcard $(TOP_PLATFORM)/$*) $(wildcard $*)))
